@@ -100,6 +100,28 @@ public abstract class PowerSubsystem extends SubsystemBase {
     return configured;
   }
 
+  private static volatile boolean physicsSimulation = false;
+
+  /**
+   * Physics simulation: subsystems built after this call create their real TalonFX/CANcoder
+   * devices and Phoenix control path in simulation, so an external physics model can drive the
+   * device sim states (PID, Motion Magic and readiness then behave like the real robot). Default
+   * off: simulation uses the kinematic {@code *IOSim} models.
+   */
+  public static void usePhysicsSimulation(boolean enabled) {
+    physicsSimulation = enabled;
+  }
+
+  // True only in simulation with the physics switch on; always false on the robot.
+  public static boolean usesPhysicsSimulation() {
+    return RobotBase.isSimulation() && physicsSimulation;
+  }
+
+  /** True when subsystems should use the kinematic {@code *IOSim} models instead of devices. */
+  protected static boolean usesKinematicSimulation() {
+    return RobotBase.isSimulation() && !physicsSimulation;
+  }
+
   /**
    * Constructor for subclasses that register their own motors (e.g. velocity/position configured).
    *
@@ -110,7 +132,7 @@ public abstract class PowerSubsystem extends SubsystemBase {
 
   protected PowerSubsystem(List<MotorConfig> configList, String subsystemName,
       Function<MotorConfig, TalonFXConfiguration> leaderConfiguration) {
-    this(configList, subsystemName, leaderConfiguration, !RobotBase.isSimulation());
+    this(configList, subsystemName, leaderConfiguration, !usesKinematicSimulation());
   }
 
   protected PowerSubsystem(List<MotorConfig> configList, String subsystemName,

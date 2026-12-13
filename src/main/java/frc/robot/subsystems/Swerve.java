@@ -15,10 +15,13 @@ import com.pathplanner.lib.config.RobotConfig;
 import com.pathplanner.lib.controllers.PPHolonomicDriveController;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.DriverStation.Alliance;
 import edu.wpi.first.wpilibj.Notifier;
@@ -27,9 +30,19 @@ import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Subsystem;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.powerlib.PowerRobotContainer;
+import frc.powerlib.subsystems.PowerSubsystem;
 import frc.robot.constants.SwerveConstants;
 import frc.robot.constants.TunerConstants;
 import frc.robot.constants.TunerConstants.TunerSwerveDrivetrain;
+import frc.robot.sim.MechanismSimConstants;
+import frc.robot.sim.PhoenixSimUtil;
+import frc.robot.sim.RobotBumpSim;
+import org.ironmaple.simulation.SimulatedArena;
+import org.ironmaple.simulation.drivesims.COTS;
+import org.ironmaple.simulation.drivesims.SwerveDriveSimulation;
+import org.ironmaple.simulation.drivesims.SwerveModuleSimulation;
+import org.ironmaple.simulation.drivesims.configs.DriveTrainSimulationConfig;
+import org.ironmaple.simulation.drivesims.configs.SwerveModuleSimulationConfig;
 
 /**
  * Class that extends the Phoenix 6 SwerveDrivetrain class and implements Subsystem so it can easily
@@ -71,6 +84,11 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
   private Notifier m_simNotifier = null;
   private double m_lastSimTime;
   private long poseResetVersion;
+
+  // MapleSim drivetrain, bump sim and 3D sim pose. Only set when PowerSubsystem physics sim is on.
+  private SwerveDriveSimulation simDrivetrain = null;
+  private RobotBumpSim bumpSim = null;
+  private Pose3d simPose3d = Pose3d.kZero;
 
   /* Blue alliance sees forward as 0 degrees (toward red alliance wall) */
   private static final Rotation2d kBlueAlliancePerspectiveRotation = Rotation2d.kZero;
@@ -191,9 +209,9 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
    */
   public Swerve(
       SwerveDrivetrainConstants drivetrainConstants, SwerveModuleConstants<?, ?, ?>... modules) {
-    super(drivetrainConstants, modules);
+    super(drivetrainConstants, regulateModulesForSim(modules));
     if (Utils.isSimulation()) {
-      startSimThread();
+      startSim();
     }
     configurePowerLibSwerve();
   }
@@ -213,9 +231,9 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
       SwerveDrivetrainConstants drivetrainConstants,
       double odometryUpdateFrequency,
       SwerveModuleConstants<?, ?, ?>... modules) {
-    super(drivetrainConstants, odometryUpdateFrequency, modules);
+    super(drivetrainConstants, odometryUpdateFrequency, regulateModulesForSim(modules));
     if (Utils.isSimulation()) {
-      startSimThread();
+      startSim();
     }
     configurePowerLibSwerve();
   }
@@ -246,11 +264,33 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
         odometryUpdateFrequency,
         odometryStandardDeviation,
         visionStandardDeviation,
-        modules);
+        regulateModulesForSim(modules));
     if (Utils.isSimulation()) {
-      startSimThread();
+      startSim();
     }
     configurePowerLibSwerve();
+  }
+
+  // No-op on the real robot and in the kinematic sim. In the MapleSim physics sim, strips encoder
+  // offsets, inversions and the steer-drive coupling ratio so MapleSim can drive the wheels from a
+  // clean zero. Must be static because it runs in super(...).
+  private static SwerveModuleConstants<?, ?, ?>[] regulateModulesForSim(
+      SwerveModuleConstants<?, ?, ?>[] modules) {
+    if (!PowerSubsystem.usesPhysicsSimulation()) return modules;
+    for (int i = 0; i < modules.length; i++) {
+      modules[i] = PhoenixSimUtil.regulateForSimulation(modules[i]);
+    }
+    return modules;
+  }
+
+  // Robot() turns on PowerSubsystem's physics sim, which hands the drivetrain to MapleSim. Without
+  // it (unit tests that build RobotContainer directly), CTRE's own sim thread moves the drivetrain.
+  private void startSim() {
+    if (PowerSubsystem.usesPhysicsSimulation()) {
+      initMapleSim();
+    } else {
+      startSimThread();
+    }
   }
 
   private void configurePowerLibSwerve() {
@@ -527,6 +567,147 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
     m_simNotifier.startPeriodic(kSimLoopPeriod);
   }
 
+  /**
+   * Builds the MapleSim drivetrain and bridges its module/gyro state to Phoenix 6 sim states.
+   *
+   * <p>Used instead of the CTRE Phoenix sim notifier loop. MapleSim's own arena tick is the
+   * authoritative source of motor + chassis physics. Each sub-tick, MapleSim pushes encoder
+   * positions/velocities into the TalonFX/CANcoder sim states via {@link PhoenixSimUtil},
+   * and reads back the voltage CTRE wants applied. The Pigeon2 yaw is pushed once per robot
+   * loop from {@link #updateSimState()}.
+   */
+  private void initMapleSim() {
+    // Gear ratios, wheel radius, friction voltages and steer inertia mirror TunerConstants.
+    // Steer inertia is an ESTIMATE (CTRE's default; no published value for this module). It sets
+    // how fast the wheels turn under the robot's real steer gains: at 0.05 an 85° step overshot
+    // ~48° and took ~0.7 s to settle, at 0.01 ~32° and ~0.3 s. Match it to a logged robot step,
+    // but keep it >= 0.007: MapleSim's 4 ms integrator rings below that and diverges under 0.0033.
+    // Drive motors use the FOC model: Phoenix's module requests default to EnableFOC, and the
+    // robot runs Pro features (FusedCANcoder, FOC on every mechanism). kSpeedAt12Volts 5.72 m/s
+    // is the X60's FOC free speed. Steer stays on the plain model the inertia was tuned against.
+    SwerveModuleSimulationConfig moduleConfig =
+        new SwerveModuleSimulationConfig(
+            DCMotor.getKrakenX60Foc(1),
+            DCMotor.getKrakenX60(1),
+            5.4,
+            12.1,
+            Volts.of(0.2),
+            Volts.of(0.2),
+            Inches.of(2),
+            KilogramSquareMeters.of(0.01),
+            COTS.WHEELS.COLSONS.cof);
+
+    // Module translations match TunerConstants module positions (±11.5" × ±10.5").
+    Translation2d[] moduleTranslations =
+        new Translation2d[] {
+          new Translation2d(Inches.of(11.5), Inches.of(10.5)),
+          new Translation2d(Inches.of(11.5), Inches.of(-10.5)),
+          new Translation2d(Inches.of(-11.5), Inches.of(10.5)),
+          new Translation2d(Inches.of(-11.5), Inches.of(-10.5)),
+        };
+
+    DriveTrainSimulationConfig driveConfig =
+        DriveTrainSimulationConfig.Default()
+            .withRobotMass(Kilograms.of(55))
+            .withBumperSize(Inches.of(30), Inches.of(28))
+            .withCustomModuleTranslations(moduleTranslations)
+            .withSwerveModule(moduleConfig)
+            .withGyro(COTS.ofPigeon2());
+
+    // Spawn on the blue side; Robot.simulationPeriodic moves it to the right alliance once the DS
+    // reports one, and auto routines reset via resetPose().
+    simDrivetrain = new SwerveDriveSimulation(driveConfig, MechanismSimConstants.BLUE_SPAWN_POSE);
+    // ESTIMATE. SwerveDriveSimulation hardcodes a 1.4 /s body drag (77 N per m/s at 55 kg), which
+    // held 1.5 m/s Velocity requests to 1.31 m/s on the robot's feedforward-only drive gains.
+    // 0.1 is MapleSim's base drivetrain default; a little keeps coasting speeds repeatable.
+    // Calibrate from one robot log at a steady cruise (applied drive volts V, speed v m/s):
+    // damping = ((V - 0.037) / v - 2.091) / 0.1656.
+    simDrivetrain.setLinearDamping(0.1);
+    SimulatedArena.getInstance().addDriveTrainSimulation(simDrivetrain);
+    bumpSim = new RobotBumpSim(moduleTranslations);
+
+    SwerveModuleSimulation[] simModules = simDrivetrain.getModules();
+    for (int i = 0; i < 4; i++) {
+      var ctreModule = getModule(i);
+      simModules[i].useDriveMotorController(
+          new PhoenixSimUtil.TalonFXMotorControllerSim(ctreModule.getDriveMotor()));
+      simModules[i].useSteerMotorController(
+          new PhoenixSimUtil.TalonFXWithRemoteCANcoderSim(
+              ctreModule.getSteerMotor(), ctreModule.getEncoder()));
+    }
+  }
+
+  /**
+   * Pushes MapleSim's gyro reading into the Pigeon2 sim state. Call once per
+   * {@code Robot.simulationPeriodic()} after {@code SimulatedArena.simulationPeriodic()}.
+   */
+  public void updateSimState() {
+    if (simDrivetrain == null) return;
+    Rotation2d gyroReading = simDrivetrain.getGyroSimulation().getGyroReading();
+    getPigeon2().getSimState().setRawYaw(gyroReading.getMeasure());
+  }
+
+  /**
+   * Steps the bump sim against MapleSim's latest pose and, while on a ramp, hands its X back to
+   * MapleSim: gravity along the ramp plus the wheels' push, so a driven robot climbs and one
+   * that stops pushing short of the crest slides back. Call after
+   * {@code SimulatedArena.simulationPeriodic()} and before {@link #syncOdometryFromSim()}.
+   */
+  public void updateBumpSim() {
+    if (simDrivetrain == null) return;
+    Pose2d simPose = simDrivetrain.getSimulatedDriveTrainPose();
+    ChassisSpeeds fieldSpeeds = simDrivetrain.getDriveTrainSimulatedChassisSpeedsFieldRelative();
+    simPose3d =
+        bumpSim.update(simPose, fieldSpeeds, SimulatedArena.getSimulationSubTicksIn1Period());
+
+    if (bumpSim.isOnRamp()) {
+      simDrivetrain.setSimulationWorldPose(bumpSim.getSimWorldPose(simPose));
+      // setSimulationWorldPose zeroes linear velocity; restore it so MapleSim keeps the
+      // driver's lateral momentum and exits the ramp at the bump sim's X velocity.
+      simDrivetrain.setRobotSpeeds(
+          new ChassisSpeeds(
+              bumpSim.getSimXVelocity(),
+              fieldSpeeds.vyMetersPerSecond,
+              fieldSpeeds.omegaRadiansPerSecond));
+    }
+  }
+
+  /**
+   * Returns the simulated 3D robot pose (with bump Z/pitch/roll), or {@code null} outside the
+   * physics sim.
+   */
+  public Pose3d getSimPose3d() {
+    return simDrivetrain == null ? null : simPose3d;
+  }
+
+  /** True while the bump sim owns the robot's X (climbing/sliding on a ramp). */
+  public boolean isSimOnBump() {
+    return bumpSim != null && bumpSim.isOnRamp();
+  }
+
+  /** Returns the MapleSim drivetrain simulation, or {@code null} outside the physics sim. */
+  public SwerveDriveSimulation getDriveSimulation() {
+    return simDrivetrain;
+  }
+
+  /**
+   * Returns MapleSim's ground-truth robot pose, or {@code null} outside the physics sim.
+   * This is the authoritative position used by MapleSim's collision/intake physics.
+   */
+  public Pose2d getSimWorldPose() {
+    if (simDrivetrain == null) return null;
+    return simDrivetrain.getSimulatedDriveTrainPose();
+  }
+
+  /**
+   * Seeds CTRE odometry from MapleSim's ground-truth pose without touching MapleSim's
+   * physics body (avoids zeroing velocity). Call after each arena tick.
+   */
+  public void syncOdometryFromSim() {
+    if (simDrivetrain == null) return;
+    super.resetPose(simDrivetrain.getSimulatedDriveTrainPose());
+  }
+
   /** Deliberate pose/heading resets on the robot thread, excluding normal estimator corrections. */
   public long getPoseResetVersion() {
     return poseResetVersion;
@@ -536,6 +717,13 @@ public class Swerve extends TunerSwerveDrivetrain implements Subsystem {
   public void resetPose(Pose2d pose) {
     super.resetPose(pose);
     if (frc.powerlib.health.HealthChecks.finitePose(pose)) poseResetVersion++;
+    if (simDrivetrain != null) {
+      simDrivetrain.setSimulationWorldPose(pose);
+      // Teleporting invalidates the ramp state; a stale X would snap the robot back.
+      bumpSim.reset();
+      // MapleSim's gyro only integrates turning, so point it at the new heading too.
+      simDrivetrain.getGyroSimulation().setRotation(pose.getRotation());
+    }
   }
 
   @Override

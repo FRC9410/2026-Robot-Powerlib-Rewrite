@@ -1,6 +1,5 @@
 package frc.powerlib.subsystems;
 
-import edu.wpi.first.wpilibj.RobotBase;
 import frc.powerlib.configs.VelocitySubsystemConfig;
 import frc.powerlib.subsystems.io.VelocitySubsystemIO;
 import frc.powerlib.subsystems.io.VelocityTorqueSubsystemIOReal;
@@ -16,6 +15,6 @@ public class VelocityTorqueSubsystem extends VelocitySubsystem {
 
   @Override
   protected VelocitySubsystemIO createDefaultIO() {
-    return RobotBase.isSimulation() ? createSimulationIO() : new VelocityTorqueSubsystemIOReal(this);
+    return usesKinematicSimulation() ? createSimulationIO() : new VelocityTorqueSubsystemIOReal(this);
   }
 }

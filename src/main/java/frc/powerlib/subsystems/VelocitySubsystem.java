@@ -9,7 +9,6 @@ import com.ctre.phoenix6.configs.MotionMagicConfigs;
 import com.ctre.phoenix6.configs.Slot0Configs;
 import com.ctre.phoenix6.hardware.TalonFX;
 
-import edu.wpi.first.wpilibj.RobotBase;
 import frc.powerlib.configs.LeadMotorConfig;
 import frc.powerlib.configs.MotionMagicConfig;
 import frc.powerlib.configs.VelocitySubsystemConfig;
@@ -52,7 +51,7 @@ public class VelocitySubsystem extends PowerSubsystem {
   public VelocitySubsystem(VelocitySubsystemConfig config, VelocitySubsystemIO io) {
     super(config.motorConfigs(), config.subsystemName(),
         motor -> MotorConfiguration.velocity(motor, config),
-        io == null && !RobotBase.isSimulation());
+        io == null && !usesKinematicSimulation());
     TalonFX leader = getLeaderMotor();
     if (leader != null) {
       this.velocityMotor = leader;
@@ -66,7 +65,7 @@ public class VelocitySubsystem extends PowerSubsystem {
   }
 
   protected VelocitySubsystemIO createDefaultIO() {
-    return RobotBase.isSimulation() ? createSimulationIO() : new VelocitySubsystemIOReal(this);
+    return usesKinematicSimulation() ? createSimulationIO() : new VelocitySubsystemIOReal(this);
   }
 
   protected VelocitySubsystemIO createSimulationIO() { return new VelocitySubsystemIOSim(config); }

@@ -79,11 +79,31 @@ test {
     enabled = false
     useJUnitPlatform()
     systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+    // The HAL, NetworkTables, the MapleSim arena and PowerSubsystem's physics-sim switch are
+    // global, so each test class gets its own JVM.
+    forkEvery = 1
+    // The autonomous routes run end to end in real time (~20 s each) and judge the robot code's
+    // autos rather than the sim, so a normal test run skips them: run ./gradlew autoSim.
+    exclude 'frc/robot/sim/Auto*SimTest.class'
+}
+
+task autoSim(type: Test) {
+    description = 'Runs every autonomous route end to end in the MapleSim sim (real time, ~20 s each).'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    forkEvery = 1
+    include 'frc/robot/sim/Auto*SimTest.class'
+    outputs.upToDateWhen { false }
 }
 
 // Simulation configuration (e.g. environment variables).
 wpi.sim.addGui().defaultEnabled = true
-wpi.sim.addDriverstation()
+wpi.sim.addDriverstation().defaultEnabled = true
+// The sim disables the robot after 100 ms without a driver station packet. Phone Wi-Fi has
+// longer hiccups, so allow 500 ms, the same as the phone driver station's own watchdog.
+wpi.sim.envVar("DS_TIMEOUT_MS", "500")
 
 // Setting up my Jar File. In this case, adding all libraries into the main jar ('fat jar')
 // in order to make them all available at runtime. Also adding the manifest so WPILib
@@ -101,6 +121,7 @@ jar {
 deployArtifact.jarTask = jar
 wpi.java.configureExecutableTasks(jar)
 wpi.java.configureTestTasks(test)
+wpi.java.configureTestTasks(autoSim)
 
 // Configure string concat to always inline compile
 tasks.withType(JavaCompile) {

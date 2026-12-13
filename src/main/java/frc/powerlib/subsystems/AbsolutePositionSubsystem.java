@@ -18,7 +18,6 @@ import com.ctre.phoenix6.hardware.CANcoder;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.FeedbackSensorSourceValue;
 import com.ctre.phoenix6.signals.SensorDirectionValue;
-import edu.wpi.first.wpilibj.RobotBase;
 import frc.powerlib.configs.CancoderConfig;
 import frc.powerlib.configs.LeadMotorConfig;
 import frc.powerlib.configs.MotionMagicConfig;
@@ -69,7 +68,7 @@ public class AbsolutePositionSubsystem extends PowerSubsystem {
 
   public AbsolutePositionSubsystem(AbsolutePositionSubsystemConfig config, AbsolutePositionSubsystemIO io) {
     super(config.motorConfigs(), config.subsystemName(), motor -> MotorConfiguration.absolute(motor, config),
-        io == null && !RobotBase.isSimulation());
+        io == null && !usesKinematicSimulation());
     TalonFX leader = getLeaderMotor();
     this.cancoder = leader == null ? null : new CANcoder(config.cancoderConfig().encoderId(), getBus());
     if (leader != null) {
@@ -85,7 +84,7 @@ public class AbsolutePositionSubsystem extends PowerSubsystem {
   }
 
   private AbsolutePositionSubsystemIO createDefaultIO(AbsolutePositionSubsystemConfig config) {
-    return RobotBase.isSimulation() ? new AbsolutePositionSubsystemIOSim(config) : new AbsolutePositionSubsystemIOReal(this);
+    return usesKinematicSimulation() ? new AbsolutePositionSubsystemIOSim(config) : new AbsolutePositionSubsystemIOReal(this);
   }
 
   @Override

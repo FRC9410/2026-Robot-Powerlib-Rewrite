@@ -4,7 +4,6 @@ import com.ctre.phoenix6.configs.FeedbackConfigs;
 import com.ctre.phoenix6.configs.MotionMagicConfigs;
 import com.ctre.phoenix6.configs.Slot0Configs;
 import com.ctre.phoenix6.hardware.TalonFX;
-import edu.wpi.first.wpilibj.RobotBase;
 import frc.powerlib.configs.RelativePositionSubsystemConfig;
 import frc.powerlib.configs.LeadMotorConfig;
 import frc.powerlib.configs.MotionMagicConfig;
@@ -54,7 +53,7 @@ public class RelativePositionSubsystem extends PowerSubsystem {
   public RelativePositionSubsystem(
       RelativePositionSubsystemConfig config, RelativePositionSubsystemIO io) {
     super(config.motorConfigs(), config.subsystemName(), motor -> MotorConfiguration.relative(motor, config),
-        io == null && !RobotBase.isSimulation());
+        io == null && !usesKinematicSimulation());
     this.config = config;
     this.setpoint = config.homePosition();
     this.voltage = config.stopVoltage();
@@ -74,7 +73,7 @@ public class RelativePositionSubsystem extends PowerSubsystem {
   }
 
   protected RelativePositionSubsystemIO createDefaultIO() {
-    return RobotBase.isSimulation() ? new RelativePositionSubsystemIOSim(config) : new RelativePositionSubsystemIOReal(this);
+    return usesKinematicSimulation() ? new RelativePositionSubsystemIOSim(config) : new RelativePositionSubsystemIOReal(this);
   }
 
   @Override
