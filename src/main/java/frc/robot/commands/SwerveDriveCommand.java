@@ -9,6 +9,8 @@ import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
 import frc.powerlib.PowerRobotContainer;
 import frc.powerlib.health.HealthChecks;
 import frc.robot.Constants;
+import frc.robot.demo.DemoConstants;
+import frc.robot.demo.DemoDriveLimiter;
 import frc.robot.subsystems.StateMachine.RobotState;
 import frc.robot.subsystems.Swerve;
 import frc.robot.utils.FieldUtils;
@@ -16,6 +18,7 @@ import frc.robot.utils.ShootingUtils;
 import frc.robot.utils.AimingDriveController;
 import edu.wpi.first.math.geometry.Rotation2d;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Uses a blue-field frame and live current state for drive scaling and shot alignment. */
@@ -35,6 +38,11 @@ public final class SwerveDriveCommand extends Command {
       .withModuleDirection(Rotation2d.kZero);
   private final SwerveRequest.SwerveDriveBrake lockedWheels = new SwerveRequest.SwerveDriveBrake();
   private final AimingDriveController aimingDrive = new AimingDriveController();
+  // Demo mode: false while the phone heartbeat is missing. Always true otherwise.
+  private final BooleanSupplier motionAllowed;
+  // Demo mode with touch driving: cap speed and smooth it
+  private final BooleanSupplier speedCapped;
+  private final DemoDriveLimiter demoLimiter = new DemoDriveLimiter();
 
   public SwerveDriveCommand(Swerve drivetrain, CommandXboxController controller,
       Supplier<RobotState> currentStateSupplier) {
@@ -43,6 +51,14 @@ public final class SwerveDriveCommand extends Command {
 
   public SwerveDriveCommand(Swerve drivetrain, CommandXboxController controller,
       Supplier<RobotState> currentStateSupplier, Supplier<ShootingUtils.ShotSolution> shotSupplier) {
+    this(drivetrain, controller, currentStateSupplier, shotSupplier, () -> true, () -> DemoConstants.DEMO_MODE);
+  }
+
+  public SwerveDriveCommand(Swerve drivetrain, CommandXboxController controller,
+      Supplier<RobotState> currentStateSupplier, Supplier<ShootingUtils.ShotSolution> shotSupplier,
+      BooleanSupplier motionAllowed, BooleanSupplier speedCapped) {
+    this.motionAllowed = Objects.requireNonNull(motionAllowed);
+    this.speedCapped = Objects.requireNonNull(speedCapped);
     this.drivetrain = drivetrain;
     this.controller = controller;
     this.currentStateSupplier = Objects.requireNonNull(currentStateSupplier);
@@ -55,7 +71,7 @@ public final class SwerveDriveCommand extends Command {
   @Override
   public void execute() {
     var alliance = DriverStation.getAlliance();
-    if (!DriverStation.isTeleopEnabled() || alliance.isEmpty() || !HealthChecks.driveHealthy(drivetrain, Constants.Shooting.MAX_SIGNAL_AGE_SECONDS)) {
+    if (!motionAllowed.getAsBoolean() || !DriverStation.isTeleopEnabled() || alliance.isEmpty() || !HealthChecks.driveHealthy(drivetrain, Constants.Shooting.MAX_SIGNAL_AGE_SECONDS)) {
       stop();
       return;
     }
@@ -112,6 +128,12 @@ public final class SwerveDriveCommand extends Command {
     } else {
       aimingDrive.reset();
     }
+    if (speedCapped.getAsBoolean()) {
+      double[] limited = demoLimiter.limit(vx, vy, omega);
+      vx = limited[0];
+      vy = limited[1];
+      omega = limited[2];
+    }
     PowerRobotContainer.setSubsystemData("Drive", "AimWheelsParked", false);
     PowerRobotContainer.setSubsystemData("Drive", "AimWheelsLocked", false);
     drivetrain.applyRequest((aiming ? aimingRequest : request)
@@ -125,6 +147,7 @@ public final class SwerveDriveCommand extends Command {
 
   private void stop() {
     aimingDrive.reset();
+    demoLimiter.reset();
     PowerRobotContainer.setSubsystemData("Drive", "AimWheelsParked", false);
     PowerRobotContainer.setSubsystemData("Drive", "AimWheelsLocked", false);
     drivetrain.applyRequest(request.withVelocityX(0).withVelocityY(0).withRotationalRate(0));
