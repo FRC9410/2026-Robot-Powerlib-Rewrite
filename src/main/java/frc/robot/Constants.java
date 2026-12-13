@@ -1,5 +1,7 @@
 package frc.robot;
 
+// POWERLIB JAVA CONFIG FORMAT: 1
+
 public final class Constants {
   private Constants() {}
 
