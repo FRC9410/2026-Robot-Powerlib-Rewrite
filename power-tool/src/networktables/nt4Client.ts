@@ -7,12 +7,14 @@ import {
   typeStringSchema
 } from "ntcore-ts-client";
 import type { NetworkTablesTypes } from "ntcore-ts-client";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { telemetryUpdateIntervalMs, tuningUpdateIntervalMs } from "./telemetryTiming";
+import { CameraTopicDiscovery } from "./CameraTopicDiscovery";
 
 export type NtPrimitive = string | number | boolean;
 export type NtValue = NetworkTablesTypes | null;
 export type NtTopicType = "boolean" | "double" | "int" | "string";
+export type NtPublication = { name: string; type: NtTopicType; value: NtPrimitive; host: string; port: number };
 
 export type NtTopicSnapshot = {
   name: string;
@@ -83,9 +85,13 @@ export class PowerLibNt4Client {
   private publicationRevisions = new WeakMap<NetworkTablesTopic<NtPrimitive>, number>();
   private ownedPublications = new Set<NetworkTablesTopic<NtPrimitive>>();
   private stoppedSocketGuard: (() => void) | null = null;
+  private endpoint: { host: string; port: number } | null = null;
+  private publicationListeners = new Set<(publication: NtPublication) => void | Promise<void>>();
+  onPublished(listener: (publication: NtPublication) => void | Promise<void>) { this.publicationListeners.add(listener); return () => { this.publicationListeners.delete(listener); }; }
 
   connect(uri: string, port: number, onConnectionChange: (connected: boolean) => void) {
     this.disconnect();
+    this.endpoint = { host: uri, port };
     this.stoppedSocketGuard?.();
     this.stoppedSocketGuard = null;
     ensureNt4ProtocolCompatibility();
@@ -135,6 +141,7 @@ export class PowerLibNt4Client {
   }
 
   disconnect() {
+    this.endpoint = null;
     this.unsubscribers.forEach((unsubscribe) => unsubscribe());
     this.unsubscribers = [];
     this.topics.forEach((topic) => {
@@ -195,6 +202,8 @@ export class PowerLibNt4Client {
     }
     const nt = this.nt;
     const connectionRevision = this.connectionRevision;
+    const endpoint = this.endpoint;
+    const listeners = [...this.publicationListeners];
 
     const topic =
       this.topics.get(name) ?? this.nt.createTopic<NtPrimitive>(name, typeInfoByType[type], value);
@@ -229,11 +238,12 @@ export class PowerLibNt4Client {
       }
     }
 
-    if (this.nt !== nt || this.connectionRevision !== connectionRevision) {
+    if (this.nt !== nt || this.connectionRevision !== connectionRevision || this.endpoint !== endpoint) {
       throw new Error("NetworkTables connection changed before the value could be published.");
     }
     topic.setValue(value);
     this.publicationRevisions.set(topic, this.connectionRevision);
+    if (endpoint) await Promise.allSettled(listeners.map(listener => Promise.resolve().then(() => listener({ name, type, value, ...endpoint }))));
   }
 
   watchPrefix(prefix: string, onValue: (snapshot: NtTopicSnapshot) => void,
@@ -268,15 +278,14 @@ export class PowerLibNt4Client {
   }
 
   /** Discover custom-named cameras through announcements without subscribing to all values. */
-  watchCameraAnnouncements(onValue: (snapshot: NtTopicSnapshot) => void) {
+  watchCameraAnnouncements(onValue: (snapshot: NtTopicSnapshot) => void, updateIntervalMs = telemetryUpdateIntervalMs) {
     if (!this.nt) throw new Error("NetworkTables is not connected.");
     const nt = this.nt;
     const socket = nt.client.messenger.socket;
     const metadata = this.prefixTopics.get("/") ?? nt.client.getPrefixTopicFromName("/") ?? nt.createPrefixTopic("/");
     this.prefixTopics.set("/", metadata);
     metadata.subscribe(() => {}, { topicsonly: true });
-    const keys = new Map<string, Set<string>>();
-    const watched = new Set<string>();
+    const discovery = new CameraTopicDiscovery();
     let attached: WebSocket | null = null;
     const receive = (event: MessageEvent) => {
       if (typeof event.data !== "string") return;
@@ -285,15 +294,8 @@ export class PowerLibNt4Client {
         if (!Array.isArray(messages)) return;
         for (const message of messages) {
           if (message?.method !== "announce" || typeof message.params?.name !== "string") continue;
-          const [, table, key] = message.params.name.split("/");
-          if (!table || !key || table.startsWith("limelight")) continue;
-          const known = keys.get(table) ?? new Set<string>();
-          if (["tv", "tx", "ty", "ta", "getpipe", "pipeline", "botpose", "json"].includes(key)) known.add(key);
-          keys.set(table, known);
-          if (known.size >= 3 && !watched.has(table)) {
-            watched.add(table);
-            this.watchPrefix(`/${table}/`, onValue);
-          }
+          const prefix = discovery.observe(message.params.name);
+          if (prefix) this.watchPrefix(prefix, onValue, updateIntervalMs);
         }
       } catch { /* Malformed metadata cannot affect live telemetry. */ }
     };

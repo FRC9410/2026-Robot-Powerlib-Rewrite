@@ -6,11 +6,22 @@
   "main": "dist-electron/main.js",
   "type": "module",
   "scripts": {
+    "check:fields": "node scripts/field-layout-check.mjs",
+    "check:autos": "node scripts/auto-editor-check.mjs",
+    "check:field-upload": "node scripts/field-upload-check.mjs",
     "check:telemetry": "node scripts/telemetry-buffer-check.mjs",
-    "check:drive": "node scripts/drive-model-check.mjs",
+    "check:dashboard": "node scripts/dashboard-model-check.mjs",
+    "check:config": "node scripts/config-check.mjs",
+    "check:vision-config": "node scripts/vision-config-check.mjs",
+    "check:state-config": "node scripts/state-config-check.mjs",
+    "check:localization-config": "node scripts/localization-config-check.mjs",
     "check:cameras": "node scripts/camera-check.mjs",
     "check:subscriptions": "node scripts/subscription-check.mjs",
     "check:tuning": "node scripts/tuning-check.mjs",
+    "check:logs": "node scripts/log-check.mjs",
+    "check:robot-logs": "node scripts/robot-logs-check.mjs",
+    "fake-robot": "node scripts/fake-robot.mjs",
+    "check:mechanism-tuning": "node scripts/mechanism-tuning-check.mjs",
     "build:electron": "rimraf dist-electron && tsc -p tsconfig.electron.json",
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "predev": "npm run build:electron",
@@ -31,6 +42,17 @@
       "dist-electron/**/*",
       "dist-renderer/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../distribution/integrations",
+        "to": "integrations-catalog"
+      },
+      {
+        "from": "integrations-runtime",
+        "to": "integrations-runtime",
+        "filter": ["*.py"]
+      }
     ],
     "win": {
       "target": [
@@ -66,27 +88,30 @@
     }
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ssh2": "^1.17.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^9.0.1",
     "@mui/material": "^9.0.1",
-    "@vitejs/plugin-react": "^5.1.1",
-    "ntcore-ts-client": "3.1.3",
-    "react": "^19.2.1",
-    "react-dom": "^19.2.1",
-    "vite": "^7.2.7",
-    "zod": "3.25.76"
-  },
-  "devDependencies": {
     "@types/node": "^25.0.2",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "@types/ssh2": "^1.15.5",
+    "@vitejs/plugin-react": "^5.1.1",
     "concurrently": "^9.2.1",
     "cross-env": "^10.1.0",
     "electron": "^39.2.6",
     "electron-builder": "^26.8.1",
+    "ntcore-ts-client": "3.1.3",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1",
     "rimraf": "^6.1.2",
     "typescript": "^5.9.3",
+    "vite": "^7.2.7",
     "wait-on": "^9.0.3"
   }
 }

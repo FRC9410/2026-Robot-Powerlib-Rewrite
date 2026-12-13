@@ -12,45 +12,40 @@ import {
   Switch,
   Tab,
   Tabs,
-  Toolbar,
-  Typography
+  Toolbar
 } from "@mui/material";
 import CableIcon from "@mui/icons-material/Cable";
-import ConstructionIcon from "@mui/icons-material/Construction";
 import DashboardIcon from "@mui/icons-material/Dashboard";
-import ElectricBoltIcon from "@mui/icons-material/ElectricBolt";
-import SmartToyIcon from "@mui/icons-material/SmartToy";
+import TimelineIcon from "@mui/icons-material/Timeline";
+import RouteIcon from "@mui/icons-material/Route";
+import { WindowTitleBar } from "./components/WindowTitleBar";
 import VideocamIcon from "@mui/icons-material/Videocam";
+import { ConfigDialog } from "./features/config/ConfigDialog";
+import { LegacyMigrationGate } from "./features/config/LegacyMigrationGate";
+import { useSourceInventoryRefresh } from "./features/config/useSourceInventoryRefresh";
 import type {
-  CharacterizationCommand,
   GeneratedSubsystem,
-  SubsystemDocumentState,
-  SubsystemFormMotor,
-  SubsystemFormState
+  SubsystemDocumentState
 } from "./features/subsystems/types";
-import {
-  createEmptyMotor,
-  createEmptySubsystemForm,
-  formToSubsystem,
-  getCharacterizationName,
-  subsystemToForm,
-  summarizeUpdateOutput
-} from "./features/subsystems/subsystemUtils";
-import { CharacterizationDialog } from "./features/subsystems/components/CharacterizationDialog";
-import { DeleteSubsystemDialog } from "./features/subsystems/components/DeleteSubsystemDialog";
-import { SubsystemsPanel } from "./features/subsystems/components/SubsystemsPanel";
+import { summarizeUpdateOutput } from "./features/subsystems/subsystemUtils";
 import { UpdateCodeDialog } from "./features/subsystems/components/UpdateCodeDialog";
-import { NetworkTablesPanel } from "./features/networktables/NetworkTablesPanel";
+import { NetworkTablesDrawer } from "./features/networktables/NetworkTablesDrawer";
 import { NetworkTablesProvider, useNetworkTables, useTopics } from "./features/networktables/NetworkTablesContext";
 import { ConnectionSettingsDialog } from "./features/networktables/ConnectionSettingsDialog";
 import { tuningModeRequestTopicName, tuningModeTopicName } from "./features/networktables/tuningUtils";
-import { RobotPanel } from "./features/robot/RobotPanel";
 import { DashboardPanel } from "../dashboard";
 import { LimelightsPanel } from "./features/limelights/LimelightsPanel";
+import { LogsPanel } from "./features/logs/LogsPanel";
+import { AutosPanel } from "./features/autos/AutosPanel";
+import { useAutoEditor } from "./features/autos/useAutoEditor";
+import { useDashboardSettings } from "./features/dashboard/useDashboardSettings";
+import { useFieldLayout } from "./features/field/useFieldLayout";
+import { getFieldLayoutId, loadUploadedField, setFieldLayoutId } from "./features/field/fieldLayouts";
 import { detectLimelights } from "./features/limelights/limelightUtils";
 import type { AppView } from "./types/app";
 import { TuningModeSync } from "./networktables/TuningModeSync";
 import { tuningUpdateIntervalMs } from "./networktables/telemetryTiming";
+import type { RobotAction } from "../electron/robotActions";
 
 type ToastState = {
   open: boolean;
@@ -59,7 +54,7 @@ type ToastState = {
 };
 
 const networkTableWatchPrefixes = ["/PowerLib/Data", "/PowerLib/Subsystems/Drive/Data/",
-  "/PowerLib/Subsystems/Swerve/Data/", "/PowerLib/Drive/", "/PowerLib/Characterization/",
+  "/PowerLib/Subsystems/Swerve/Data/", "/PowerLib/Drive/",
   "/SmartDashboard/", "/Robot/", "/CameraPublisher/", "/limelight"];
 const autoConnectPausedKey = "powerlib.autoConnectPaused";
 
@@ -80,6 +75,9 @@ export function App() {
 }
 
 function AppContent() {
+  const dashboardSettings = useDashboardSettings();
+  const fieldLayout = useFieldLayout();
+  const autoEditor = useAutoEditor(fieldLayout ?? dashboardSettings);
   const {
     clientRef,
     status,
@@ -92,7 +90,8 @@ function AppContent() {
     pruneTopics
   } = useNetworkTables();
   const topics = useTopics("app");
-  const [activeView, setActiveView] = useState<AppView>("drive");
+  const [characterizeOnStartup] = useState(() => new URLSearchParams(window.location.search).get("characterize") === "1");
+  const [activeView, setActiveView] = useState<AppView>(characterizeOnStartup ? "logs" : "dashboard");
   const [subsystemDocument, setSubsystemDocument] = useState<SubsystemDocumentState>({
     loading: false,
     exists: false,
@@ -100,19 +99,17 @@ function AppContent() {
     subsystems: [],
     error: null
   });
-  const [subsystemForm, setSubsystemForm] = useState<SubsystemFormState | null>(null);
   const [toast, setToast] = useState<ToastState>({
     open: false,
     message: "",
     severity: "info"
   });
-  const [subsystemSaving, setSubsystemSaving] = useState(false);
-  const [subsystemUpdatingCode, setSubsystemUpdatingCode] = useState(false);
-  const [installSectionUpdating, setInstallSectionUpdating] = useState<string | null>(null);
-  const [powerToolUpdating, setPowerToolUpdating] = useState(false);
-  const [deleteSubsystemIndex, setDeleteSubsystemIndex] = useState<number | null>(null);
-  const [characterizationOpen, setCharacterizationOpen] = useState(false);
+  const [robotAction, setRobotAction] = useState<RobotAction | null>(null);
+  const robotActionBusy = useRef(false);
   const [connectionSettingsOpen, setConnectionSettingsOpen] = useState(false);
+  const [connectionSource, setConnectionSource] = useState(clientRef.current.source);
+  const [configOpen, setConfigOpen] = useState(false);
+  const [networkTablesOpen, setNetworkTablesOpen] = useState(false);
   const [desiredTuningMode, setDesiredTuningMode] = useState<boolean | null>(null);
   const tuningSyncRef = useRef<TuningModeSync | null>(null);
   if (tuningSyncRef.current === null) {
@@ -123,9 +120,7 @@ function AppContent() {
   }
   const latestTopicsRef = useRef(topics);
   latestTopicsRef.current = topics;
-  const updateSubsystemCodeRef = useRef<() => Promise<void>>(async () => {});
-  const updateInstallSectionRef = useRef<(section: string) => Promise<void>>(async () => {});
-  const updatePowerToolRef = useRef<() => Promise<void>>(async () => {});
+  const robotActionRef = useRef<(action: RobotAction) => Promise<void>>(async () => {});
   const autoConnectPausedRef = useRef<boolean | null>(null);
   if (autoConnectPausedRef.current === null) autoConnectPausedRef.current = readAutoConnectPaused();
   const connectionStatusRef = useRef(status);
@@ -139,77 +134,12 @@ function AppContent() {
   const tuningModePending = status === "connected" && tuningModeTopic?.value !== tuningModeEnabled;
   const limelights = useMemo(() => detectLimelights(topics), [topics]);
 
-  const characterizationCommands = useMemo<CharacterizationCommand[]>(() => {
-    if (!subsystemForm?.name) {
-      return [];
-    }
-
-    const characterizationName = getCharacterizationName(subsystemForm.name);
-    const prefix = `/PowerLib/Characterization/${characterizationName}/`;
-    return topics
-      .filter((topic) => topic.name.startsWith(prefix) && topic.name.endsWith("/.type") && topic.value === "PowerLibCommand")
-      .map((topic) => {
-        const baseTopic = topic.name.slice(0, -"/.type".length);
-        const label = baseTopic.slice(prefix.length);
-        const runningTopic = topics.find((candidate) => candidate.name === `${baseTopic}/running`);
-
-        return {
-          label,
-          baseTopic,
-          running: runningTopic?.value === true
-        };
-      })
-      .sort((left, right) => left.label.localeCompare(right.label));
-  }, [subsystemForm?.name, topics]);
-
   function showToast(message: string, severity: ToastState["severity"] = "info") {
     setToast({
       open: true,
       message,
       severity
     });
-  }
-
-  function updateSubsystemFormField<K extends keyof SubsystemFormState>(field: K, value: SubsystemFormState[K]) {
-    setSubsystemForm((current) => (current ? { ...current, [field]: value } : current));
-  }
-
-  function updateSubsystemMotor(index: number, patch: Partial<SubsystemFormMotor>) {
-    setSubsystemForm((current) => {
-      if (!current) {
-        return current;
-      }
-
-      const motors = current.motors.map((motor, motorIndex) => {
-        if (motorIndex !== index) {
-          return motor;
-        }
-
-        return {
-          ...motor,
-          ...patch,
-          role: motorIndex === 0 ? "leader" : patch.role ?? motor.role
-        };
-      });
-
-      return { ...current, motors };
-    });
-  }
-
-  function addSubsystemMotor() {
-    setSubsystemForm((current) =>
-      current ? { ...current, motors: [...current.motors, createEmptyMotor("follower")] } : current
-    );
-  }
-
-  function deleteSubsystemMotor(index: number) {
-    if (index === 0) {
-      return;
-    }
-
-    setSubsystemForm((current) =>
-      current ? { ...current, motors: current.motors.filter((_, motorIndex) => motorIndex !== index) } : current
-    );
   }
 
   async function loadSubsystems() {
@@ -226,6 +156,7 @@ function AppContent() {
         exists: result.exists,
         path: result.path,
         subsystems: result.subsystems as GeneratedSubsystem[],
+        revision: result.revision,
         error: result.error ?? null
       });
     } catch (caught) {
@@ -242,158 +173,31 @@ function AppContent() {
       throw new Error("PowerLib file bridge is not available.");
     }
 
-    const result = await window.powerlib.saveSubsystems(subsystems);
+    const result = await window.powerlib.saveSubsystems(subsystems, undefined, subsystemDocument.revision);
     setSubsystemDocument({
       loading: false,
       exists: result.exists,
       path: result.path,
       subsystems: result.subsystems as GeneratedSubsystem[],
+      revision: result.revision,
       error: null
     });
   }
 
-  async function saveSubsystemForm() {
-    if (!subsystemForm) {
-      return;
-    }
+  useSourceInventoryRefresh(loadSubsystems);
 
-    const existing =
-      subsystemForm.mode === "edit" && subsystemForm.index !== null
-        ? subsystemDocument.subsystems[subsystemForm.index]
-        : undefined;
-    const subsystem = formToSubsystem(subsystemForm, existing);
-    if (!subsystem.name || !subsystem.id) {
-      showToast("Subsystem name is required.", "error");
-      return;
-    }
-    if (/\s/.test(subsystem.name)) {
-      showToast("Subsystem names cannot contain spaces. Use IntakeRoller instead of Intake Roller.", "error");
-      return;
-    }
-
-    if (subsystem.motors?.some((motor) => !motor.id)) {
-      showToast("Every motor needs a CAN ID.", "error");
-      return;
-    }
-
-    setSubsystemSaving(true);
+  async function runRobotAction(action: RobotAction) {
+    if (robotActionBusy.current) return;
+    robotActionBusy.current = true; setRobotAction(action);
     try {
-      const nextSubsystems = [...subsystemDocument.subsystems];
-      if (subsystemForm.mode === "edit" && subsystemForm.index !== null) {
-        nextSubsystems[subsystemForm.index] = subsystem;
-      } else {
-        nextSubsystems.push(subsystem);
-      }
-
-      await saveSubsystems(nextSubsystems);
-      showToast(`Saved ${subsystem.name}. Use File > Update Code when you are ready to regenerate Java files.`, "success");
-      setSubsystemForm(null);
-    } catch (caught) {
-      showToast(caught instanceof Error ? caught.message : "Could not save subsystem JSON.", "error");
-    } finally {
-      setSubsystemSaving(false);
-    }
-  }
-
-  async function deleteSubsystem(index: number) {
-    const subsystem = subsystemDocument.subsystems[index];
-    setSubsystemSaving(true);
-    try {
-      await saveSubsystems(subsystemDocument.subsystems.filter((_, currentIndex) => currentIndex !== index));
-      showToast(`Removed ${subsystem?.name ?? "subsystem"}. Use File > Update Code to reconcile generated Java files.`, "success");
-      setDeleteSubsystemIndex(null);
-      if (subsystemForm?.index === index) {
-        setSubsystemForm(null);
-      }
-    } catch (caught) {
-      showToast(caught instanceof Error ? caught.message : "Could not delete subsystem.", "error");
-    } finally {
-      setSubsystemSaving(false);
-    }
-  }
-
-  async function updateSubsystemCode() {
-    if (subsystemUpdatingCode) {
-      return;
-    }
-
-    setSubsystemUpdatingCode(true);
-    setSubsystemDocument((current) => ({ ...current, error: null }));
-
-    try {
-      if (!window.powerlib?.updateSubsystemCode) {
-        throw new Error("PowerLib update bridge is not available.");
-      }
-
-      const result = await window.powerlib.updateSubsystemCode();
+      if (!window.powerlib?.runRobotAction) throw Error("Robot build bridge is not available.");
+      const result = await window.powerlib.runRobotAction(action);
       const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
-      showToast(output ? summarizeUpdateOutput(output) : "Updated generated subsystem code.", "success");
+      showToast(result.started ? "Simulation launched." : action === "deploy" ? "Robot built and deployed."
+        : output ? summarizeUpdateOutput(output) : "Robot build completed.", "success");
       await loadSubsystems();
-    } catch (caught) {
-      showToast(caught instanceof Error ? caught.message : "Could not update generated subsystem code.", "error");
-    } finally {
-      setSubsystemUpdatingCode(false);
-    }
-  }
-
-  async function updatePowerTool() {
-    if (powerToolUpdating) {
-      return;
-    }
-
-    setPowerToolUpdating(true);
-
-    try {
-      if (!window.powerlib?.updatePowerTool) {
-        throw new Error("Power Tool updater is not available.");
-      }
-
-      await window.powerlib.updatePowerTool();
-      showToast("Started Power Tool update. The app will restart when it finishes.", "info");
-    } catch (caught) {
-      setPowerToolUpdating(false);
-      showToast(caught instanceof Error ? caught.message : "Could not start Power Tool update.", "error");
-    }
-  }
-
-  const installSectionLabels: Record<string, string> = {
-    lib: "PowerLib library files",
-    vendordeps: "vendor dependencies"
-  };
-
-  const installSectionSuccessMessages: Record<string, string> = {
-    lib: "Updated PowerLib library files.",
-    vendordeps: "Updated vendor dependencies."
-  };
-
-  const installSectionFailureMessages: Record<string, string> = {
-    lib: "Could not update PowerLib library files.",
-    vendordeps: "Could not update vendor dependencies."
-  };
-
-  async function updateInstallSection(section: string) {
-    if (installSectionUpdating) {
-      return;
-    }
-
-    const label = installSectionLabels[section] ?? section;
-    setInstallSectionUpdating(label);
-
-    try {
-      if (!window.powerlib?.updateInstallSection) {
-        throw new Error("PowerLib installer bridge is not available.");
-      }
-
-      await window.powerlib.updateInstallSection(section);
-      showToast(installSectionSuccessMessages[section] ?? `Updated ${label}.`, "success");
-      if (section === "lib") {
-        await loadSubsystems();
-      }
-    } catch (caught) {
-      showToast(caught instanceof Error ? caught.message : installSectionFailureMessages[section] ?? `Could not update ${label}.`, "error");
-    } finally {
-      setInstallSectionUpdating(null);
-    }
+    } catch (caught) { showToast(caught instanceof Error ? caught.message : "Robot action failed.", "error"); }
+    finally { robotActionBusy.current = false; setRobotAction(null); }
   }
 
   function setAutoConnectPaused(paused: boolean) {
@@ -412,16 +216,21 @@ function AppContent() {
     setTopics([]);
 
     try {
-      clientRef.current.connect(connectionSettings.host, connectionSettings.port, (connected) => {
+      clientRef.current.connect(connectionSettings.host, connectionSettings.port, (connected, switched) => {
+        if (switched) {
+          setTopics([]);
+          tuningSyncRef.current!.connectionChanged(false);
+        }
         tuningSyncRef.current!.connectionChanged(connected);
+        if (connected) setConnectionSource(clientRef.current.source);
         const nextStatus = connected ? "connected" : "disconnected";
         connectionStatusRef.current = nextStatus;
         setStatus(nextStatus);
-      });
+      }, connectionSettings);
       networkTableWatchPrefixes.forEach((prefix) => {
         clientRef.current.watchPrefix(prefix, upsertTopic);
       });
-      clientRef.current.watchPrefix("/PowerLib/", upsertTopic, tuningUpdateIntervalMs);
+      clientRef.current.watchPrefix("/PowerLib/", upsertTopic, Math.max(tuningUpdateIntervalMs, connectionSettings.updateIntervalMs));
       clientRef.current.watchCameraAnnouncements(upsertTopic);
     } catch (caught) {
       tuningSyncRef.current!.connectionChanged(false);
@@ -438,15 +247,6 @@ function AppContent() {
     setAutoConnectPaused(false);
     attemptNetworkTablesConnection(true);
   }
-
-  useEffect(() => {
-    if (status !== "connected" || activeView !== "networktables") return;
-    const stop = clientRef.current.watchPrefix("/", upsertTopic);
-    return () => {
-      stop();
-      pruneTopics(snapshot => clientRef.current.isWatchedValue(snapshot.name));
-    };
-  }, [status, activeView, clientRef, upsertTopic, pruneTopics]);
 
   function disconnectNetworkTables() {
     setAutoConnectPaused(true);
@@ -466,58 +266,62 @@ function AppContent() {
   useEffect(() => {
     tuningSyncRef.current!.reset();
     setDesiredTuningMode(null);
+  }, [connectionSettings.host, connectionSettings.port]);
+
+  useEffect(() => {
     automaticConnectRef.current();
     return () => {
       clientRef.current.disconnect();
       tuningSyncRef.current!.connectionChanged(false);
       connectionStatusRef.current = "idle";
     };
-  }, [clientRef, connectionSettings.host, connectionSettings.port]);
+  }, [clientRef, connectionSettings.host, connectionSettings.port, connectionSettings.updateIntervalMs, connectionSettings.heartbeatIntervalMs]);
+
+  useEffect(() => {
+    if (connectionStatusRef.current !== "connected" || !networkTablesOpen) return;
+    const stop = clientRef.current.watchPrefix("/", upsertTopic);
+    return () => {
+      stop();
+      pruneTopics(snapshot => clientRef.current.isWatchedValue(snapshot.name));
+    };
+  }, [status, connectionSettings, networkTablesOpen, clientRef, upsertTopic, pruneTopics]);
 
   function setTuningModeEnabled(enabled: boolean) {
     tuningSyncRef.current!.request(enabled);
     setDesiredTuningMode(enabled);
   }
 
-  updateSubsystemCodeRef.current = updateSubsystemCode;
-  updateInstallSectionRef.current = updateInstallSection;
-  updatePowerToolRef.current = updatePowerTool;
+  robotActionRef.current = runRobotAction;
 
   useEffect(() => {
     const removeConnectionSettings = window.powerlib?.onMenuConnectionSettings?.(() => {
       setConnectionSettingsOpen(true);
     });
-    const removeUpdateSubsystemCode = window.powerlib?.onMenuUpdateSubsystemCode?.(() => {
-      void updateSubsystemCodeRef.current();
+    const removeSettings = window.powerlib?.onMenuSettings?.(() => { setConfigOpen(true); void loadSubsystems(); });
+    const removeRobotAction = window.powerlib?.onMenuRobotAction?.(action => { void robotActionRef.current(action); });
+    const removeActionError = window.powerlib?.onRobotActionError?.(message => showToast(message, "error"));
+    const removeToggleNetworkTables = window.powerlib?.onMenuToggleNetworkTables?.(() => {
+      setNetworkTablesOpen(current => !current);
     });
-    const removeUpdateInstallSection = window.powerlib?.onMenuUpdateInstallSection?.((_event, section) => {
-      void updateInstallSectionRef.current(section);
-    });
-    const removeUpdatePowerTool = window.powerlib?.onMenuUpdatePowerTool?.(() => {
-      void updatePowerToolRef.current();
-    });
+    const removeFieldLayout = window.powerlib?.onMenuFieldLayout?.((_event, id) => setFieldLayoutId(id));
+    window.powerlib?.setFieldLayoutMenu?.(getFieldLayoutId());
+    void loadUploadedField().catch(caught => showToast(caught instanceof Error ? caught.message : "Could not load the uploaded field.", "error"));
 
     return () => {
       removeConnectionSettings?.();
-      removeUpdateSubsystemCode?.();
-      removeUpdateInstallSection?.();
-      removeUpdatePowerTool?.();
+      removeSettings?.(); removeRobotAction?.(); removeActionError?.();
+      removeToggleNetworkTables?.();
+      removeFieldLayout?.();
     };
   }, []);
 
   useEffect(() => {
-    if (
-      (activeView === "robot" || activeView === "subsystems") &&
-      !subsystemDocument.loading &&
-      !subsystemDocument.path
-    ) {
-      void loadSubsystems();
-    }
-  }, [activeView, subsystemDocument.loading, subsystemDocument.path]);
+    void loadSubsystems();
+  }, []);
 
   useEffect(() => {
     if (activeView === "limelights" && limelights.length === 0) {
-      setActiveView("robot");
+      setActiveView("dashboard");
     }
   }, [activeView, limelights.length]);
 
@@ -533,50 +337,30 @@ function AppContent() {
     return () => window.clearInterval(timer);
   }, []);
 
-  function watchCharacterizationPrefix() {
-    if (!subsystemForm?.name) {
-      return;
-    }
-
-    const prefix = `/PowerLib/Characterization/${getCharacterizationName(subsystemForm.name)}/`;
-    if (status === "connected" || status === "connecting") {
-      clientRef.current.watchPrefix(prefix, upsertTopic);
-    }
-  }
-
-  async function runCharacterizationCommand(command: CharacterizationCommand) {
-    try {
-      await clientRef.current.publish(`${command.baseTopic}/request`, "boolean", true);
-      upsertTopic({ name: `${command.baseTopic}/request`, type: "boolean", value: true });
-      showToast(`Started ${command.label}.`, "success");
-    } catch (caught) {
-      showToast(caught instanceof Error ? caught.message : "Could not start characterization command.", "error");
-    }
-  }
+  const fillsWindow = activeView === "logs" || activeView === "limelights" || activeView === "autos";
 
   return (
-    <Box sx={{ minHeight: activeView === "robot" ? 0 : "100vh", height: activeView === "robot" ? "100dvh" : undefined,
-      overflow: activeView === "robot" ? "hidden" : undefined, display: "flex", flexDirection: "column", bgcolor: "background.default" }}>
+    <Box sx={{ minHeight: fillsWindow ? 0 : "100vh", height: fillsWindow ? "100dvh" : undefined,
+      overflow: fillsWindow ? "hidden" : undefined, display: "flex", flexDirection: "column", bgcolor: "background.default" }}>
+      <WindowTitleBar />
       <AppBar
         position="sticky"
         color="inherit"
         elevation={0}
-        sx={{ flexShrink: 0, borderBottom: 1, borderColor: "divider", top: 0, zIndex: (theme) => theme.zIndex.drawer + 1 }}
+        sx={{ flexShrink: 0, borderBottom: 1, borderColor: "divider", top: 40, zIndex: (theme) => theme.zIndex.drawer + 1 }}
       >
         <Container maxWidth={false}>
-          <Toolbar disableGutters sx={{ gap: 2, flexWrap: "wrap" }}>
-            <ElectricBoltIcon color="primary" sx={{ fontSize: 34 }} />
-            <Box sx={{ flexGrow: 1 }}>
-              <Stack direction="row" spacing={1.25} sx={{ alignItems: "baseline" }}>
-                <Typography variant="h5" sx={{ fontWeight: 800 }}>
-                  Power Tool
-                </Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
-                  powered by Team 9410
-                </Typography>
-              </Stack>
-            </Box>
-            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <Toolbar disableGutters sx={{ gap: 2, minHeight: { xs: 52, sm: 52 } }}>
+            <Tabs value={activeView} onChange={(_, value) => setActiveView(value)} variant="scrollable" scrollButtons="auto"
+              sx={{ minHeight: 52, flex: 1, minWidth: 0 }}>
+              <Tab icon={<DashboardIcon />} iconPosition="start" label="Dashboard" value="dashboard" sx={{ minHeight: 52 }} />
+              {limelights.length > 0 && (
+                <Tab icon={<VideocamIcon />} iconPosition="start" label="Limelights" value="limelights" sx={{ minHeight: 52 }} />
+              )}
+              <Tab icon={<TimelineIcon />} iconPosition="start" label="Logs" value="logs" sx={{ minHeight: 52 }} />
+              <Tab icon={<RouteIcon />} iconPosition="start" label="Autos" value="autos" sx={{ minHeight: 52 }} />
+            </Tabs>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexShrink: 0, whiteSpace: "nowrap" }}>
               <FormControlLabel
                 control={
                   <Switch
@@ -604,56 +388,18 @@ function AppContent() {
               )}
               <Chip
                 color={status === "connected" ? "success" : status === "connecting" ? "warning" : "error"}
-                label={`${connectionSettings.host}:${connectionSettings.port}`}
+                label={status === "connected" && connectionSource === "WPILib NT4" ? "MCP" : `${connectionSettings.host}:${connectionSettings.port}`}
+                title={status === "connected" ? connectionSource : undefined}
                 variant="outlined"
               />
             </Stack>
           </Toolbar>
-          <Tabs value={activeView} onChange={(_, value) => setActiveView(value)} sx={{ minHeight: 44 }}>
-            <Tab icon={<DashboardIcon />} iconPosition="start" label="Drive" value="drive" sx={{ minHeight: 44 }} />
-            <Tab
-              icon={<SmartToyIcon />}
-              iconPosition="start"
-              label="Robot"
-              value="robot"
-              sx={{ minHeight: 44 }}
-            />
-            <Tab
-              icon={<ConstructionIcon />}
-              iconPosition="start"
-              label="Subsystems"
-              value="subsystems"
-              sx={{ minHeight: 44 }}
-            />
-            {limelights.length > 0 && (
-              <Tab
-                icon={<VideocamIcon />}
-                iconPosition="start"
-                label="Limelights"
-                value="limelights"
-                sx={{ minHeight: 44 }}
-              />
-            )}
-            <Tab
-              icon={<DashboardIcon />}
-              iconPosition="start"
-              label="NetworkTables"
-              value="networktables"
-              sx={{ minHeight: 44 }}
-            />
-          </Tabs>
         </Container>
       </AppBar>
 
-      <UpdateCodeDialog
-        open={subsystemUpdatingCode || Boolean(installSectionUpdating)}
-        title={installSectionUpdating ? "Updating PowerLib" : "Updating Code"}
-        message={
-          installSectionUpdating
-            ? `Please wait, updating ${installSectionUpdating}.`
-            : "Please wait, code is updating."
-        }
-      />
+      <UpdateCodeDialog open={robotAction !== null}
+        title={robotAction === "deploy" ? "Building and Deploying Robot" : robotAction === "build" ? "Building Robot" : "Building and Launching Simulation"}
+        message={robotAction === "build" ? "Please wait, robot code is building." : robotAction === "deploy" ? "Building and deploying robot code…" : "Building robot code and preparing simulation…"} />
 
       <ConnectionSettingsDialog
         open={connectionSettingsOpen}
@@ -665,26 +411,11 @@ function AppContent() {
         }}
       />
 
-      <DeleteSubsystemDialog
-        open={deleteSubsystemIndex !== null}
-        name={deleteSubsystemIndex !== null ? subsystemDocument.subsystems[deleteSubsystemIndex]?.name : undefined}
-        saving={subsystemSaving}
-        onCancel={() => setDeleteSubsystemIndex(null)}
-        onConfirm={() => {
-          if (deleteSubsystemIndex !== null) {
-            void deleteSubsystem(deleteSubsystemIndex);
-          }
-        }}
-      />
-
-      <CharacterizationDialog
-        open={characterizationOpen}
-        subsystemName={subsystemForm?.name}
-        status={status}
-        commands={characterizationCommands}
-        onRunCommand={runCharacterizationCommand}
-        onClose={() => setCharacterizationOpen(false)}
-      />
+      {configOpen && <ConfigDialog autoEditor={autoEditor} document={subsystemDocument} onRefresh={() => void loadSubsystems()}
+        onClose={() => setConfigOpen(false)} onSave={async subsystems => {
+          await saveSubsystems(subsystems);
+          showToast("Subsystem saved to Java. Build and deploy to apply it to the robot.", "success");
+        }} />}
 
       <Snackbar
         open={toast.open}
@@ -702,54 +433,30 @@ function AppContent() {
         </Alert>
       </Snackbar>
 
-      <Container maxWidth={false} disableGutters={activeView === "robot"} sx={activeView === "drive" ? { p: "0 !important" } : activeView === "robot"
-        ? { py: 0, pl: { xs: 2, sm: 3 }, flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" } : { py: 2 }}>
+      <Container maxWidth={false} disableGutters={activeView === "limelights"} sx={activeView === "dashboard" ? { p: "0 !important" }
+        : activeView === "autos" ? { p: 1.5, px: { xs: 1.5, sm: 1.5 }, flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }
+        : fillsWindow
+          ? { pt: activeView === "logs" ? 1.5 : 0.5, pb: activeView === "logs" ? 0 : 0.5,
+              flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }
+          : { py: 2 }}>
         {telemetryError && <Alert severity="warning" sx={{ m: 1 }}>{telemetryError}</Alert>}
-        <Stack spacing={2} sx={activeView === "robot" ? { flex: 1, minHeight: 0 } : undefined}>
-          {activeView === "drive" && <DashboardPanel subsystems={subsystemDocument.subsystems} />}
-          {activeView === "robot" && (
-            <RobotPanelWithTelemetry
-              subsystems={subsystemDocument.subsystems}
-              tuningRequested={tuningModeEnabled}
-            />
-          )}
+        <Stack spacing={2} useFlexGap={activeView === "limelights"} sx={fillsWindow ? { flex: 1, minHeight: 0 } : undefined}>
+          {activeView === "dashboard" && <DashboardPanel subsystems={subsystemDocument.subsystems}
+            tuningRequested={tuningModeEnabled} /> }
+          <Box sx={{ display: activeView === "autos" ? "flex" : "none", flex: 1, minHeight: 0 }}><AutosPanel editor={autoEditor} /></Box>
 
-          {activeView === "networktables" && (
-            <NetworkTablesPanel />
-          )}
+          {/* Stays mounted so an open log survives switching tabs. */}
+          <Box sx={{ display: activeView === "logs" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+            <LogsPanel active={activeView === "logs"} subsystems={subsystemDocument.subsystems} characterizeOnStartup={characterizeOnStartup} />
+          </Box>
 
           {activeView === "limelights" && (
             <LimelightsPanel limelights={limelights} />
           )}
-
-          {activeView === "subsystems" && (
-            <SubsystemsPanel
-                document={subsystemDocument}
-                form={subsystemForm}
-              saving={subsystemSaving}
-              setForm={setSubsystemForm}
-              updateField={updateSubsystemFormField}
-              updateMotor={updateSubsystemMotor}
-              addMotor={addSubsystemMotor}
-              deleteMotor={deleteSubsystemMotor}
-                onCreate={() => setSubsystemForm(createEmptySubsystemForm())}
-                onRefresh={() => void loadSubsystems()}
-                onSelect={(subsystem, index) => setSubsystemForm(subsystemToForm(subsystem, index))}
-                onSave={saveSubsystemForm}
-                onCancel={() => setSubsystemForm(null)}
-                onDelete={() => setDeleteSubsystemIndex(subsystemForm?.index ?? 0)}
-                onOpenCharacterization={() => {
-                  setCharacterizationOpen(true);
-                  watchCharacterizationPrefix();
-                }}
-              />
-          )}
         </Stack>
       </Container>
+      <LegacyMigrationGate onComplete={() => void loadSubsystems()} />
+      <NetworkTablesDrawer open={networkTablesOpen} onClose={() => setNetworkTablesOpen(false)} />
     </Box>
   );
-}
-
-function RobotPanelWithTelemetry({ subsystems, tuningRequested }: { subsystems: GeneratedSubsystem[]; tuningRequested: boolean }) {
-  return <RobotPanel subsystems={subsystems} topics={useTopics("robot")} tuningRequested={tuningRequested} />;
 }
